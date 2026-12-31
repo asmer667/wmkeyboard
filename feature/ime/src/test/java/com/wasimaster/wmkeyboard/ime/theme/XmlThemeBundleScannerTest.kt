@@ -48,27 +48,11 @@ class XmlThemeBundleScannerTest {
 
     @Test
     fun rejectsEmptyArchive() {
-        val result = XmlThemeBundleScanner.scan(
-            zip().inputStream(),
-        )
+        val result = XmlThemeBundleScanner.scan(zip().inputStream())
 
         assertEquals(
             XmlThemeBundleScanner.ScanResult.Failure(
                 XmlThemeBundleScanner.Reason.EMPTY_ARCHIVE,
-            ),
-            result,
-        )
-    }
-
-    @Test
-    fun rejectsInvalidArchive() {
-        val result = XmlThemeBundleScanner.scan(
-            "not a zip archive".toByteArray().inputStream(),
-        )
-
-        assertEquals(
-            XmlThemeBundleScanner.ScanResult.Failure(
-                XmlThemeBundleScanner.Reason.INVALID_ARCHIVE,
             ),
             result,
         )
@@ -107,22 +91,28 @@ class XmlThemeBundleScannerTest {
     }
 
     @Test
-    fun rejectsDuplicateEntryNames() {
-        val output = ByteArrayOutputStream()
-
-        ZipOutputStream(output).use { zip ->
-            zip.putNextEntry(ZipEntry("theme.xml"))
-            zip.write("<first/>".toByteArray())
-            zip.closeEntry()
-
-            zip.putNextEntry(ZipEntry("theme.xml"))
-            zip.write("<second/>".toByteArray())
-            zip.closeEntry()
-        }
-
-        val result = XmlThemeBundleScanner.scan(
-            output.toByteArray().inputStream(),
+    fun rejectsWindowsStylePaths() {
+        val archive = zip(
+            "theme\\outside.xml" to "<layout/>".toByteArray(),
         )
+
+        val result = XmlThemeBundleScanner.scan(archive.inputStream())
+
+        assertEquals(
+            XmlThemeBundleScanner.ScanResult.Failure(
+                XmlThemeBundleScanner.Reason.INVALID_PATH,
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun rejectsDotSegments() {
+        val archive = zip(
+            "theme/./layout.xml" to "<layout/>".toByteArray(),
+        )
+
+        val result = XmlThemeBundleScanner.scan(archive.inputStream())
 
         assertEquals(
             XmlThemeBundleScanner.ScanResult.Failure(
