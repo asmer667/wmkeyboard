@@ -3,20 +3,20 @@ package com.wasimaster.wmkeyboard.app
 
 import android.content.Context
 import android.net.Uri
-import com.wasimaster.wmkeyboard.core.settings.SettingsRepository
 import com.wasimaster.wmkeyboard.core.theme.ThemeSpec
 import com.wasimaster.wmkeyboard.core.theme.XmlThemeCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /**
- * Reads one XML theme and saves it in the existing custom-theme store.
+ * Reads and decodes one WMKeyboard XML theme.
  *
- * Returns the saved theme, or null when the file cannot be imported.
+ * Does not save or apply the theme.
+ * The caller owns repository updates and batch handling.
  */
-internal suspend fun importXmlTheme(
+internal suspend fun readXmlTheme(
     context: Context,
-    repository: SettingsRepository,
     uri: Uri,
     id: String,
 ): ThemeSpec? = withContext(Dispatchers.IO) {
@@ -24,16 +24,18 @@ internal suspend fun importXmlTheme(
         val bytes = context.contentResolver
             .openInputStream(uri)
             ?.use { input ->
-                val output = java.io.ByteArrayOutputStream()
+                val output = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 var total = 0
 
                 while (true) {
                     val count = input.read(buffer)
-                    if (count == -1) break
+                    if (count < 0) break
 
                     total += count
-                    if (total > 1024 * 1024) return@withContext null
+                    if (total > 1024 * 1024) {
+                        return@withContext null
+                    }
 
                     output.write(buffer, 0, count)
                 }
@@ -42,13 +44,10 @@ internal suspend fun importXmlTheme(
             } ?: return@withContext null
 
         val decoded = XmlThemeCodec.decode(bytes)
-        val theme = (decoded as? XmlThemeCodec.Result.Success)
+
+        (decoded as? XmlThemeCodec.Result.Success)
             ?.theme
             ?.copy(id = id)
-            ?: return@withContext null
-
-        repository.upsertCustomTheme(theme)
-        theme
     } catch (_: Exception) {
         null
     }
