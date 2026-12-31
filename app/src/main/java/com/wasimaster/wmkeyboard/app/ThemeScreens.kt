@@ -395,7 +395,6 @@ import com.wasimaster.wmkeyboard.core.theme.withImageBlur
 import com.wasimaster.wmkeyboard.core.theme.IMAGE_BRIGHTNESS_MIN
 import com.wasimaster.wmkeyboard.core.theme.ThemeAnimation
 import com.wasimaster.wmkeyboard.core.theme.ThemeCodec
-import com.wasimaster.wmkeyboard.core.theme.XmlThemeCodec
 import com.wasimaster.wmkeyboard.core.theme.FutoTheme
 import com.wasimaster.wmkeyboard.core.theme.FutoThemeResult
 import com.wasimaster.wmkeyboard.core.theme.ThemeSpec
@@ -1553,9 +1552,8 @@ fun ThemesScreen(
                 themeBatchSummary(context, read.themes.size, read.failed, read.lostPictures),
             )
         }
-        // Plain XML theme files use the dedicated XML codec. Keep this path
-        // separate from JSON and ZIP imports, and preserve the one-write batch
-        // behavior when [into] is supplied.
+        // Plain XML theme files use the dedicated XML reader. Keep this path
+        // separate from JSON and ZIP imports, and preserve batch handling.
         val isXmlFile = withContext(Dispatchers.IO) {
             val mime = context.contentResolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase()
             val name = WMFileTypes.displayName(context, uri)
@@ -1564,29 +1562,13 @@ fun ThemesScreen(
                 name.endsWith(".xml", ignoreCase = true)
         }
         if (isXmlFile) {
-            val decoded = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > 1024 * 1024) return@use null
-                            output.write(buffer, 0, count)
-                        }
-                        output.toByteArray()
-                    }?.let(XmlThemeCodec::decode)
-                }.getOrNull()
-            }
-            val xmlTheme = (decoded as? XmlThemeCodec.Result.Success)
-                ?.theme
-                ?.copy(id = id)
-                ?: return ThemeFileOutcome.failed(
-                    "تعذر استيراد ملف XML: الملف غير صالح أو لا يستخدم صيغة WMKeyboard XML المدعومة."
-                )
+            val xmlTheme = readXmlTheme(
+                context = context,
+                uri = uri,
+                id = id,
+            ) ?: return ThemeFileOutcome.failed(
+                "تعذر استيراد ملف XML: الملف غير صالح أو لا يستخدم صيغة WMKeyboard XML المدعومة."
+            )
 
             if (into != null) {
                 into += xmlTheme
@@ -1595,6 +1577,7 @@ fun ThemesScreen(
 
             repository.upsertCustomTheme(xmlTheme)
             if (alone) repository.setKeyboardThemeId(xmlTheme.id)
+
             return ThemeFileOutcome(
                 1,
                 "تم استيراد الثيم: ${xmlTheme.name}",
