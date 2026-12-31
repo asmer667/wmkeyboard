@@ -1552,6 +1552,38 @@ fun ThemesScreen(
                 themeBatchSummary(context, read.themes.size, read.failed, read.lostPictures),
             )
         }
+        // Plain XML theme files use the dedicated XML reader. Keep this path
+        // separate from JSON and ZIP imports, and preserve batch handling.
+        val isXmlFile = withContext(Dispatchers.IO) {
+            val mime = context.contentResolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase()
+            val name = WMFileTypes.displayName(context, uri)
+            mime == "application/xml" ||
+                mime == "text/xml" ||
+                name.endsWith(".xml", ignoreCase = true)
+        }
+        if (isXmlFile) {
+            val xmlTheme = readXmlTheme(
+                context = context,
+                uri = uri,
+                id = id,
+            ) ?: return ThemeFileOutcome.failed(
+                "تعذر استيراد ملف XML: الملف غير صالح أو لا يستخدم صيغة WMKeyboard XML المدعومة."
+            )
+
+            if (into != null) {
+                into += xmlTheme
+                return ThemeFileOutcome(1, null)
+            }
+
+            repository.upsertCustomTheme(xmlTheme)
+            if (alone) repository.setKeyboardThemeId(xmlTheme.id)
+
+            return ThemeFileOutcome(
+                1,
+                "تم استيراد الثيم: ${xmlTheme.name}",
+            )
+        }
+
         val file = withContext(Dispatchers.IO) { readThemeFile(context, uri, id) }
         val unpacked = file.unpacked ?: return ThemeFileOutcome.failed(context.getString(file.error))
         val stored = unpacked.theme
@@ -2234,7 +2266,12 @@ fun ThemesScreen(
         ThemeImportSheet(onDismiss = { importSheetOpen = false }) { source ->
             importSheetOpen = false
             when (source) {
-                ThemeImportSource.FILE -> importLauncher.launch(ThemeCodec.IMPORT_MIME_TYPES + PackBundle.MIME_TYPE)
+                ThemeImportSource.FILE -> importLauncher.launch(
+                    ThemeCodec.IMPORT_MIME_TYPES +
+                        PackBundle.MIME_TYPE +
+                        "application/xml" +
+                        "text/xml"
+                )
                 ThemeImportSource.SCREENSHOT -> { themeCopyOpen = true }
                 ThemeImportSource.FLORIS -> florisLauncher.launch(FlexTheme.IMPORT_MIME_TYPES)
                 ThemeImportSource.HELI -> { heliChooser = true }
