@@ -1,7 +1,10 @@
 package com.wasimaster.wmkeyboard.core.theme
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -65,12 +68,11 @@ object FutoTheme {
     private const val MAX_ENTRIES = 512
 
     /**
-     * Whether a ZIP's entry names look like a FUTO theme. `theme.txt` alone is
-     * a common name, so it is the caller's cue to read and not proof: [read]
-     * still has to find the colours.
+     * Whether a ZIP's entry names look like a FUTO theme. A config filename
+     * is only a cue to read, not proof: [read] still has to find valid colours.
      */
     fun looksLikeFutoTheme(names: Collection<String>): Boolean =
-        VERSION_ENTRY in names || TOML_CONFIG in names
+        VERSION_ENTRY in names || TOML_CONFIG in names || JSON_CONFIG in names
 
     /**
      * Reads a theme ZIP. Never throws.
@@ -148,8 +150,10 @@ object FutoTheme {
         }
         fun string(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull
         fun float(key: String) = (obj[key] as? JsonPrimitive)?.floatOrNull
-        val keyPictures = (obj["keyBackgrounds"] as? JsonObject)?.isNotEmpty() == true ||
-            (obj["keyIcons"] as? JsonObject)?.isNotEmpty() == true
+        // FUTO's JSON editor stores keyed pictures directly, while TOML
+        // stores equivalent selectors in matchrules. Adapt the JSON maps
+        // to the same rule pipeline so both formats use one renderer path.
+        val (pictureRules, pictureFiles) = jsonPictureRules(obj, files)
         return convert(
             roles = roles,
             colours = FutoColours(alphaLast = false, palette = palette),
@@ -165,15 +169,146 @@ object FutoTheme {
             backgroundOpacity = float("backgroundImageOpacity") ?: 1f,
             actionBarOpacity = TOML_BACKGROUND_OPACITY,
             font = string("keysFont"),
-            rules = null,
-            // What the editor's own file says about pictures is not
-            // published, so its per-key pictures are still named and dropped.
-            keyPictures = keyPictures,
+            rules = pictureRules,
+            // Key pictures now use the same texture/icon pipeline as TOML.
+            keyPictures = false,
             shader = !string("keyboardBackgroundShader").isNullOrBlank(),
             hint = roles["hint_color"],
             navigationBar = roles["navigation_bar_color"],
-            files = files,
+            files = pictureFiles,
         )
+    }
+
+    /**
+     * Turns FUTO's JSON keyBackgrounds/keyIcons maps into the match-rule
+     * representation already used by the TOML reader. JSON key backgrounds
+     * are Android nine-patch PNGs with a one-pixel marker frame; the frame
+     * is removed and its single stretch region is carried by TextureSlice.
+     * Multiple stretch regions cannot be represented by TextureSlice, so
+     * those images are retained but reported as partially unsupported.
+     */
+    private fun jsonPictureRules(
+        obj: JsonObject,
+        files: Map<String, ByteArray>,
+    ): Pair<FutoMatchRules?, Map<String, ByteArray>> {
+        val backgrounds = obj["keyBackgrounds"] as? JsonObject ?: JsonObject(emptyMap())
+        val icons = obj["keyIcons"] as? JsonObject ?: JsonObject(emptyMap())
+        if (backgrounds.isEmpty() && icons.isEmpty()) return null to files
+
+        // Keep the ZIP's original entries intact: a picture may also be used
+        // as the keyboard wallpaper or as an icon. Processed nine-patches get
+        // private in-memory names used only by this conversion.
+        val preparedFiles = LinkedHashMap(files)
+        val borderRules = ArrayList<Map<String, Any?>>()
+        val iconRules = ArrayList<Map<String, Any?>>()
+        val borderAssets = ArrayList<Map<String, Any?>>()
+        val preparedByPath = HashMap<String, JsonNinePatch>()
+        var internalImageIndex = 0
+        var lossyNinePatch = false
+
+        for ((selector, value) in backgrounds) {
+            val sourceName = (value as? JsonPrimitive)?.contentOrNull ?: continue
+            val sourcePath = sourceName.trimStart('/')
+            val bytes = files[sourcePath]
+            if (bytes == null) {
+                borderRules += mapOf("selector" to selector, "asset" to sourceName)
+                continue
+            }
+            val prepared = preparedByPath.getOrPut(sourcePath) {
+                prepareJsonNinePatch(bytes) ?: JsonNinePatch(
+                    bytes = bytes,
+                    slicing = listOf(0f, 0f, 1f, 1f),
+                    unsupported = true,
+                )
+            }
+            val internalPath = "__wm_futo_json_key_backgrounds__/${internalImageIndex++}.png"
+            preparedFiles[internalPath] = prepared.bytes
+            borderRules += mapOf("selector" to selector, "asset" to internalPath)
+            lossyNinePatch = lossyNinePatch || prepared.unsupported
+            borderAssets += mapOf(
+                "name" to internalPath,
+                "slicing" to prepared.slicing,
+                "target_density" to FUTO_JSON_TARGET_DENSITY,
+            )
+        }
+
+        for ((selector, value) in icons) {
+            val path = (value as? JsonPrimitive)?.contentOrNull ?: continue
+            iconRules += mapOf("selector" to selector, "asset" to path)
+        }
+
+        val syntheticToml = mapOf(
+            "matchrules" to mapOf("border" to borderRules, "icon" to iconRules),
+            "asset" to mapOf("border" to borderAssets),
+        )
+        val rules = FutoMatchRules(syntheticToml, preparedFiles) { null }
+        if (lossyNinePatch) rules.dropped += FutoThemeUnsupported.KEY_PICTURES
+        return rules to preparedFiles
+    }
+
+    private data class JsonNinePatch(
+        val bytes: ByteArray,
+        val slicing: List<Float>,
+        val unsupported: Boolean,
+    )
+
+    /** Reads a standard FUTO nine-patch PNG and removes its 1 px marker frame. */
+    private fun prepareJsonNinePatch(source: ByteArray): JsonNinePatch? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width < 3 || height < 3 || width.toLong() * height > MAX_NINE_PATCH_PIXELS) return null
+
+        val bitmap = BitmapFactory.decodeByteArray(source, 0, source.size) ?: return null
+        try {
+            val horizontal = markerRuns(bitmap.width) { x -> bitmap.getPixel(x, 0) }
+            val vertical = markerRuns(bitmap.height) { y -> bitmap.getPixel(0, y) }
+            // Bottom/right markers define FUTO's content padding. TextureSlice
+            // has no matching inset fields, so preserve the picture but report
+            // that this part of its nine-patch behavior could not be carried over.
+            val hasContentInsets =
+                (1 until bitmap.width).any { bitmap.getPixel(it, bitmap.height - 1) == NINE_PATCH_MARKER_BLACK } ||
+                    (1 until bitmap.height).any { bitmap.getPixel(bitmap.width - 1, it) == NINE_PATCH_MARKER_BLACK }
+            val innerWidth = bitmap.width - 2
+            val innerHeight = bitmap.height - 2
+            val x = horizontal.firstOrNull()
+            val y = vertical.firstOrNull()
+            val slicing = listOf(
+                (x?.first ?: 0).toFloat() / innerWidth,
+                (y?.first ?: 0).toFloat() / innerHeight,
+                (x?.second ?: innerWidth).toFloat() / innerWidth,
+                (y?.second ?: innerHeight).toFloat() / innerHeight,
+            )
+            val cropped = Bitmap.createBitmap(bitmap, 1, 1, innerWidth, innerHeight)
+            val output = ByteArrayOutputStream()
+            val encoded = cropped.compress(Bitmap.CompressFormat.PNG, 100, output)
+            if (cropped !== bitmap) cropped.recycle()
+            if (!encoded) return null
+            return JsonNinePatch(
+                bytes = output.toByteArray(),
+                slicing = slicing,
+                unsupported = horizontal.size != 1 || vertical.size != 1 || hasContentInsets,
+            )
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Marker runs expressed in coordinates of the image without its 1 px frame. */
+    private fun markerRuns(length: Int, pixel: (Int) -> Int): List<Pair<Int, Int>> {
+        val runs = ArrayList<Pair<Int, Int>>()
+        var start = -1
+        for (position in 1 until length - 1) {
+            val black = pixel(position) == NINE_PATCH_MARKER_BLACK
+            if (black && start < 0) start = position - 1
+            if (!black && start >= 0) {
+                runs += start to (position - 1)
+                start = -1
+            }
+        }
+        if (start >= 0) runs += start to (length - 2)
+        return runs
     }
 
     // ---- the mapping ----
@@ -534,7 +669,13 @@ object FutoTheme {
         return out.toByteArray()
     }
 
-    private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    @OptIn(ExperimentalSerializationApi::class)
+    private val json = Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+        allowComments = true
+        allowTrailingComma = true
+    }
 
     /** A key face with nothing drawn: a picture stands in for it. */
     private const val CLEAR = 0x00000000L
@@ -565,6 +706,9 @@ object FutoTheme {
     private const val BOLD_WEIGHT = 600f
     private val SCALE_RANGE = 0.5f..2f
     private const val BUFFER = 64 * 1024
+    private const val NINE_PATCH_MARKER_BLACK = 0xFF000000.toInt()
+    private const val FUTO_JSON_TARGET_DENSITY = 640f
+    private const val MAX_NINE_PATCH_PIXELS = 16L * 1024L * 1024L
 }
 
 /** What reading a FUTO theme produced. */
