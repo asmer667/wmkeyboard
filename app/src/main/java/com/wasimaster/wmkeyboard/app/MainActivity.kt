@@ -377,7 +377,10 @@ class MainActivity : FragmentActivity() {
         // Modes added since this install was first seeded, and tools that were
         // buttons before: the settings screens should list them even if the
         // keyboard has not run yet.
-        lifecycleScope.launch { repository.settleOnStart() }
+        lifecycleScope.launch(Dispatchers.IO) {
+            repository.settleOnStart()
+            BundledThemeLoader.install(applicationContext, repository)
+        }
         // The screens that name a button as a tool read it from here.
         lifecycleScope.launch {
             repository.settings.map { it.toolbox.customButtons }.distinctUntilChanged().collect {
