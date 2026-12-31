@@ -42,13 +42,13 @@ jobs:
           sudo swapon /mnt/wmkb.swap
           free -h
 
-      - name: Build unsigned ARM64 release
+      - name: Build unsigned ARM64 English Release with language packs
         env:
           WMKB_ENABLE_PLAY_STORE: 'false'
           WMKB_ENABLE_GMS: 'true'
           WMKB_SPLIT_APKS: 'false'
         run: |
-          ./gradlew assembleIntlRelease \
+          ./gradlew assembleEnRelease \
             -Pwmkb.abi=arm64-v8a \
             -Pkotlin.daemon.jvmargs=-Xmx4g \
             --stacktrace
@@ -60,7 +60,7 @@ jobs:
           mkdir -p dist
 
           mapfile -t apks < <(
-            find app/build/outputs/apk/intl/release \
+            find app/build/outputs/apk/en/release \
               -maxdepth 1 -type f -name '*.apk'
           )
 
@@ -76,7 +76,7 @@ jobs:
           code=$(grep '^wmkb.versionCode=' gradle.properties | cut -d= -f2)
 
           cp "$apk" \
-            "dist/wmkeyboard-${version}-vc${code}-intl-arm64-v8a-unsigned.apk"
+            "dist/wmkeyboard-${version}-vc${code}-en-ar-arm64-unsigned.apk"
 
           ls -lh dist/
 
