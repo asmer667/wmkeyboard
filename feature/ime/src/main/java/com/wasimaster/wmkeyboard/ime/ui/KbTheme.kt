@@ -301,6 +301,25 @@ data class KbTheme(
     val pressedKeyText: Color? = null,
     val pressedModifierKeyText: Color? = null,
     val pressedEnterKeyText: Color? = null,
+    /**
+     * Gradient painted on every key while it is held; null keeps the solid
+     * [pressedKey] colour. Mirrors `ThemeSpec.pressedKeyGradient`, which
+     * Android drawable selectors express as a separate `state_pressed`
+     * shape/gradient. Drawn by the key rendering (a later stage); this
+     * field only carries the data.
+     */
+    val pressedKeyGradient: GradientSpec? = null,
+    /**
+     * Outline colour while a key is held; null follows [keyBorder].
+     * Mirrors `ThemeSpec.pressedKeyBorderColor`.
+     */
+    val pressedKeyBorder: Color? = null,
+    /**
+     * Outline width while a key is held, in dp. Null follows
+     * [keyBorderWidthDp]; an explicit 0 removes the pressed outline.
+     * Mirrors `ThemeSpec.pressedKeyBorderWidthDp`.
+     */
+    val pressedKeyBorderWidthDp: Float? = null,
     val keyBorder: Color?,
     val keyBorderWidthDp: Float,
     /** Lift under each key; already 0 for a shape that must not cast one. */
@@ -1548,6 +1567,12 @@ private fun specKbTheme(spec: ThemeSpec, settings: KeyboardSettings): KbTheme {
         pressedKeyText = spec.pressedKeyText?.let(::colorOf),
         pressedModifierKeyText = spec.pressedModifierKeyText?.let(::colorOf),
         pressedEnterKeyText = spec.pressedEnterKeyText?.let(::colorOf),
+        // Pressed-state drawable data, carried verbatim: an explicit value
+        // is never replaced by a derivation, and null keeps the legacy
+        // pressed-colour behaviour (solid [pressedKey], resting outline).
+        pressedKeyGradient = spec.pressedKeyGradient,
+        pressedKeyBorder = spec.pressedKeyBorderColor?.let(::colorOf),
+        pressedKeyBorderWidthDp = spec.pressedKeyBorderWidthDp,
         keyBorder = spec.keyBorderColor?.let(::colorOf),
         keyBorderWidthDp = spec.keyBorderWidthDp,
         // Guarded twice: a shape that cannot tessellate a shadow gets none,
@@ -1777,6 +1802,9 @@ private fun KeyOverride.mapColors(f: (Color) -> Color): KeyOverride {
         hint = map(hint),
         gradient = gradient?.mapColors(f),
         glow = map(glow),
+        pressedGlow = map(pressedGlow),
+        pressedBorder = map(pressedBorder),
+        pressedGradient = pressedGradient?.mapColors(f),
     )
 }
 
@@ -1808,6 +1836,8 @@ private fun KbTheme.mapColors(f: (Color) -> Color): KbTheme = copy(
     pressedKeyText = pressedKeyText?.let(f),
     pressedModifierKeyText = pressedModifierKeyText?.let(f),
     pressedEnterKeyText = pressedEnterKeyText?.let(f),
+    pressedKeyGradient = pressedKeyGradient?.mapColors(f),
+    pressedKeyBorder = pressedKeyBorder?.let(f),
     keyBorder = keyBorder?.let(f),
     accent = f(accent),
     gestureTrail = f(gestureTrail),
@@ -1935,6 +1965,13 @@ internal fun KbTheme.accessibilityAdjusted(settings: KeyboardSettings): KbTheme 
             pressedKeyText = null,
             pressedModifierKeyText = null,
             pressedEnterKeyText = null,
+            // The pressed gradient and outline were picked against the
+            // theme's own faces, which this mode has just repainted; drop
+            // the gradient back to the solid pressed colour (like
+            // [keyGradient] above) and the outline back to the resting one.
+            pressedKeyGradient = null,
+            pressedKeyBorder = null,
+            pressedKeyBorderWidthDp = null,
             popupText = maxContrastOn(kb.popup),
             chipText = maxContrastOn(kb.chip),
             chipActiveText = maxContrastOn(kb.chipActive),
@@ -2628,6 +2665,17 @@ private fun lerpKbTheme(a: KbTheme, b: KbTheme, t: Float): KbTheme {
         pressedKeyText = lerpColorOrNull(a.pressedKeyText, b.pressedKeyText, t),
         pressedModifierKeyText = lerpColorOrNull(a.pressedModifierKeyText, b.pressedModifierKeyText, t),
         pressedEnterKeyText = lerpColorOrNull(a.pressedEnterKeyText, b.pressedEnterKeyText, t),
+        pressedKeyGradient = lerpGradient(a.pressedKeyGradient, b.pressedKeyGradient, t, a.pressedKey, b.pressedKey),
+        pressedKeyBorder = lerpColorOrNull(a.pressedKeyBorder, b.pressedKeyBorder, t),
+        pressedKeyBorderWidthDp = if (a.pressedKeyBorderWidthDp != null || b.pressedKeyBorderWidthDp != null) {
+            lerpF(
+                a.pressedKeyBorderWidthDp ?: a.keyBorderWidthDp,
+                b.pressedKeyBorderWidthDp ?: b.keyBorderWidthDp,
+                t,
+            )
+        } else {
+            null
+        },
         keyBorder = lerpColorOrNull(a.keyBorder, b.keyBorder, t),
         keyBorderWidthDp = lerpF(a.keyBorderWidthDp, b.keyBorderWidthDp, t),
         keyElevation = lerpDp(a.keyElevation, b.keyElevation, t),
