@@ -290,6 +290,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -22416,6 +22417,11 @@ internal fun BoxScope.GridPressHighlight(
         pressHighlightBlend(kbTheme.key, kbTheme.keyText, kbTheme.pressedKey)
     }
     val fill = if (blend == BlendMode.SrcOver) kbTheme.pressedKey.copy(alpha = kbTheme.pressedKey.alpha * 0.5f) else kbTheme.pressedKey
+    // The theme's pressed gradient, where it named one, laid over the cell
+    // the same way; built once per theme here, never per frame.
+    val pressedBrush = remember(kbTheme.pressedKeyGradient) {
+        kbTheme.pressedKeyGradient?.takeIf { it.colors.isNotEmpty() }?.brush()
+    }
     Canvas(modifier = Modifier.matchParentSize()) {
         val cell = pressRect.value ?: return@Canvas
         // The drawn face rather than the touch cell: the gap is padding
@@ -22429,7 +22435,11 @@ internal fun BoxScope.GridPressHighlight(
         val shape = rects?.shapeNear(cell.center + origin) ?: faceShape
         val outline = shape.createOutline(face, layoutDirection, this)
         translate(cell.left + gapH.toPx(), cell.top + gapV.toPx()) {
-            drawOutline(outline, fill, blendMode = blend)
+            if (pressedBrush != null) {
+                drawOutline(outline, pressedBrush, blendMode = blend)
+            } else {
+                drawOutline(outline, fill, blendMode = blend)
+            }
         }
     }
 }
@@ -22449,6 +22459,39 @@ internal fun pressHighlightBlend(key: Color, keyText: Color, pressed: Color): Bl
         pressedLighter != lightText -> BlendMode.SrcOver
         lightText -> BlendMode.Lighten
         else -> BlendMode.Darken
+    }
+}
+
+/**
+ * A key's border in both of its states, for a key whose held shape is its
+ * resting one: the resting colour and width while nothing holds it, and
+ * the pressed pair while held, either half absent drawing nothing in its
+ * state. Stroked at twice the width and clipped to the outline, so the
+ * whole width lands inside the key the way `Modifier.border` puts it;
+ * `restingKeyBorder` is the resting-only twin for a key whose held shape
+ * differs, where `PressedKeyPaint` draws the held border instead. The
+ * press is read in the draw, so a press repaints without recomposing.
+ */
+private fun Modifier.keyFaceBorder(
+    restingWidth: Dp,
+    restingColor: Color?,
+    shape: Shape,
+    pressed: State<Boolean>,
+    pressedWidth: Dp,
+    pressedColor: Color?,
+): Modifier = drawWithCache {
+    val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this)) }
+    val restingStroke = Stroke(width = restingWidth.toPx() * 2f, join = StrokeJoin.Round)
+    val pressedStroke = Stroke(width = pressedWidth.toPx() * 2f, join = StrokeJoin.Round)
+    onDrawWithContent {
+        drawContent()
+        if (pressed.value) {
+            if (pressedColor != null && pressedWidth > 0.dp) {
+                clipPath(path) { drawPath(path, pressedColor, style = pressedStroke) }
+            }
+        } else if (restingColor != null && restingWidth > 0.dp) {
+            clipPath(path) { drawPath(path, restingColor, style = restingStroke) }
+        }
     }
 }
 
@@ -22677,6 +22720,12 @@ internal data class KeyPalette(
      * null where the two are the same. See [KbBareLabels].
      */
     val litModifierKeyText: Color? = null,
+    /**
+     * The theme's pressed-face gradient ([KbTheme.pressedKeyGradient]),
+     * lifted off the theme like [pressedKey] so a key's held face resolves
+     * once per palette; null keeps the solid pressed colour.
+     */
+    val pressedKeyGradient: GradientSpec? = null,
 )
 
 internal fun KbTheme.keyPalette(): KeyPalette = KeyPalette(
@@ -22694,6 +22743,7 @@ internal fun KbTheme.keyPalette(): KeyPalette = KeyPalette(
     pressedModifierKeyText = pressedModifierKeyText ?: bareLabels?.let { modifierKeyText },
     pressedEnterKeyText = pressedEnterKeyText ?: bareLabels?.let { modifierKeyText },
     litModifierKeyText = bareLabels?.let { modifierKeyText },
+    pressedKeyGradient = pressedKeyGradient,
     hintText = hintText,
     overrides = keyOverrides,
     keysHaveFaces = keysHaveFaces,
@@ -22872,6 +22922,33 @@ internal data class KeyVisual(
      * board, follows the theme.
      */
     val faceShape: Shape? = null,
+    /**
+     * This key's pressed face as a gradient: its own style's
+     * ([KeyOverride.pressedGradient]) where it names one, else the
+     * theme's ([KeyPalette.pressedKeyGradient]); null paints
+     * [pressedBackground] alone. Not drawn while a modifier is latched,
+     * for the reason [faceGradient] is not.
+     */
+    val pressedFaceGradient: GradientSpec? = null,
+    /**
+     * This key's border colour while held, from its own style
+     * ([KeyOverride.pressedBorder], then [borderColor]); null follows the
+     * theme's pressed border, then its resting border, at the draw.
+     */
+    val pressedBorderColor: Color? = null,
+    /**
+     * This key's border width while held, from its own style
+     * ([KeyOverride.pressedBorderWidthDp], then [borderWidthDp]); null
+     * follows the theme's pressed width, then [borderWidthDp]'s answer.
+     * An explicit 0 draws no border while held.
+     */
+    val pressedBorderWidthDp: Float? = null,
+    /**
+     * This key's own resting border width ([KeyOverride.borderWidthDp]);
+     * null follows the theme width (see `faceBorderWidthDp`). 0 disables
+     * this key's resting outline.
+     */
+    val borderWidthDp: Float? = null,
 )
 
 /**
@@ -23094,6 +23171,8 @@ internal fun keyVisual(
             ?: classRadiusDp(action, palette),
         faceGradient = override?.gradient
             ?.takeIf { it.colors.isNotEmpty() && (latch == null || latch == ModifierState.OFF) },
+        pressedFaceGradient = (override?.pressedGradient ?: palette.pressedKeyGradient)
+            ?.takeIf { it.colors.isNotEmpty() && (latch == null || latch == ModifierState.OFF) },
         glow = override?.glow?.let { Color(it.toInt()) }?.takeIf { it.alpha > 0f },
         glowDp = override?.glowDp?.takeIf { it.isFinite() }?.coerceIn(KEY_GLOW_RANGE) ?: DEFAULT_KEY_GLOW_DP,
         glowSpill = override?.glowSpill?.takeIf { it.isFinite() }?.coerceIn(KEY_GLOW_SPILL_RANGE) ?: 0f,
@@ -23136,6 +23215,12 @@ internal fun keyVisual(
         spaceText = if (action == KeyAction.Space) spacebarText(state) else "",
         spaceArrows = action == KeyAction.Space && spacebarArrowsShown(state),
         borderColor = override?.border?.let { Color(it.toInt()) },
+        borderWidthDp = override?.borderWidthDp
+            ?.takeIf { it.isFinite() }?.coerceAtLeast(0f),
+        pressedBorderColor = (override?.pressedBorder ?: override?.border)
+            ?.let { Color(it.toInt()) },
+        pressedBorderWidthDp = (override?.pressedBorderWidthDp ?: override?.borderWidthDp)
+            ?.takeIf { it.isFinite() }?.coerceAtLeast(0f),
         popupBackground = override?.popupBackground?.let { Color(it.toInt()) },
         popupText = override?.popupText?.let { Color(it.toInt()) },
         fontScale = fontScale,
@@ -32608,6 +32693,16 @@ internal fun KeyButton(
     // The theme's shape and highlight for a held key (#1855). A skin has its
     // own art for a press, and a honeycomb tile keeps its place in the comb.
     val heldLook = LocalPressedKey.current?.takeIf { skinSlot == null && visual.faceShape == null }
+    // The border widths and colour while held, resolved once here as plain
+    // values (no press read, so a press still never recomposes this key):
+    // this key's own pressed/resting widths first, then the theme's pressed
+    // pair, then the resting border it already had. An explicit pressed
+    // width of 0 draws no border while held.
+    val restingBorderWidthDp = visual.borderWidthDp ?: faceBorderWidthDp(visual, kb)
+    val pressedBorderWidthDp = visual.pressedBorderWidthDp ?: kb.pressedKeyBorderWidthDp ?: restingBorderWidthDp
+    val pressedBorderColor = visual.pressedBorderColor
+        ?: kb.pressedKeyBorder?.takeIf { kb.keysHaveFaces }
+        ?: kb.keyBorder?.takeIf { kb.keysHaveFaces }
 
     // Outer box = full grid cell and the touch target; inner box = the
     // visible key, inset by the gap. Presses in the gap between keys land
@@ -32980,6 +33075,10 @@ internal fun KeyButton(
                 // This key's own gradient face, which a theme names outright
                 // and so draws whether or not the board's keys have faces.
                 val faceBrush = visual.faceGradient?.brush()
+                // The held twin of [faceBrush]: the pressed gradient this
+                // key (or the theme) named, built here with the rest so a
+                // press only picks between ready-made brushes.
+                val pressedFaceBrush = visual.pressedFaceGradient?.brush()
                 // Its halo, as rings stepping outwards from the face the way
                 // the GLOW key lighting draws one: cheaper than a blur and
                 // close enough at the width of a key gap.
@@ -33065,8 +33164,11 @@ internal fun KeyButton(
                         fill = visual.pressedBackground,
                         textures = textures,
                         overrideId = visual.overrideId,
-                        border = visual.borderColor ?: kb.keyBorder?.takeIf { faces && kb.keyBorderWidthDp > 0f },
-                        borderWidth = faceBorderWidthDp(visual, kb).dp,
+                        // The pressed border answers while held; with no
+                        // pressed pair named it is the resting border this
+                        // paint drew before, at the resting width.
+                        border = pressedBorderColor?.takeIf { pressedBorderWidthDp > 0f },
+                        borderWidth = pressedBorderWidthDp.dp,
                     )
                 }
                 onDrawBehind {
@@ -33115,6 +33217,7 @@ internal fun KeyButton(
                         }
                     }
                     if (faceBrush != null && !down) drawOutline(outline, faceBrush)
+                    if (pressedFaceBrush != null && down) drawOutline(outline, pressedFaceBrush)
                     if (sheen != null && !down) drawOutline(outline, sheen)
                     spill?.draw(this, outline)
                     material?.drawOver(this, down)
@@ -33131,18 +33234,32 @@ internal fun KeyButton(
                 // width or 1.5 dp when the theme has no border of its own. A theme
                 // with no key shape draws no border of its own either.
                 run {
-                    val border = (visual.borderColor ?: kb.keyBorder?.takeIf { kb.keysHaveFaces })
-                        ?.takeIf { skinSlot == null }
-                    val width = faceBorderWidthDp(visual, kb)
-                    if (border != null && width > 0f && keyShape is HexFaceShape) {
-                        // A honeycomb face draws its own (#1391).
-                        Modifier.hexFaceBorder(width.dp, border, keyShape)
-                    } else if (border != null && width > 0f && heldLook != null) {
-                        Modifier.restingKeyBorder(width.dp, border, keyShape, pressed)
-                    } else if (border != null && width > 0f) {
-                        Modifier.border(width.dp, border, keyShape)
-                    } else {
+                    val restingBorder = (visual.borderColor ?: kb.keyBorder?.takeIf { kb.keysHaveFaces })
+                        ?.takeIf { skinSlot == null && restingBorderWidthDp > 0f }
+                    val pressedBorder = pressedBorderColor
+                        ?.takeIf { skinSlot == null && pressedBorderWidthDp > 0f }
+                    if (restingBorder == null && pressedBorder == null) {
                         Modifier
+                    } else if (restingBorder != null && keyShape is HexFaceShape) {
+                        // A honeycomb face draws its own (#1391), in both states.
+                        Modifier.hexFaceBorder(restingBorderWidthDp.dp, restingBorder, keyShape)
+                    } else if (restingBorder != null && heldLook != null) {
+                        // The held shape is not the resting one: this draws
+                        // only at rest, and PressedKeyPaint draws the held
+                        // border on the held shape above.
+                        Modifier.restingKeyBorder(restingBorderWidthDp.dp, restingBorder, keyShape, pressed)
+                    } else if (heldLook != null) {
+                        // A pressed border with no resting one: the held
+                        // paint above draws it, on the held shape.
+                        Modifier
+                    } else {
+                        // One border for both states, picked in the draw:
+                        // the pressed pair while held, the resting pair
+                        // otherwise, either half absent drawing nothing.
+                        Modifier.keyFaceBorder(
+                            restingBorderWidthDp.dp, restingBorder, keyShape, pressed,
+                            pressedBorderWidthDp.dp, pressedBorder,
+                        )
                     }
                 }
             ),
