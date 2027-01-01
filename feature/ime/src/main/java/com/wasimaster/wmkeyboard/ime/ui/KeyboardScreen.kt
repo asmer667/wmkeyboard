@@ -22480,7 +22480,8 @@ private fun Modifier.keyFaceBorder(
     pressedWidth: Dp,
     pressedColor: Color?,
 ): Modifier = drawWithCache {
-    val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this)) }
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val path = Path().apply { addOutline(outline) }
     val restingStroke = Stroke(width = restingWidth.toPx() * 2f, join = StrokeJoin.Round)
     val pressedStroke = Stroke(width = pressedWidth.toPx() * 2f, join = StrokeJoin.Round)
     onDrawWithContent {
