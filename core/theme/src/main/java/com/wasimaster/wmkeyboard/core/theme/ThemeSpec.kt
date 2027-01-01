@@ -970,6 +970,22 @@ data class ThemeSpec(
      * here.
      */
     val basedOn: RemixCredit? = null,
+    /**
+     * Gradient painted on every key while it is held. This is deliberately
+     * separate from [keyGradient]: Android drawable selectors can provide a
+     * different shape/gradient for `state_pressed`. Null preserves the legacy
+     * pressed-colour behaviour.
+     */
+    val pressedKeyGradient: GradientSpec? = null,
+    /**
+     * Outline colour while a key is held. Null follows [keyBorderColor].
+     */
+    val pressedKeyBorderColor: Long? = null,
+    /**
+     * Outline width while a key is held, in dp. Null follows
+     * [keyBorderWidthDp]. A value of 0 explicitly removes the pressed outline.
+     */
+    val pressedKeyBorderWidthDp: Float? = null,
 )
 
 /**
@@ -1129,6 +1145,27 @@ data class KeyOverride(
      * `font-variation` too. A font without the axis ignores it.
      */
     val fontAxes: Map<String, Float>? = null,
+    /**
+     * Width of [border] in dp for this key. Null follows the board's
+     * [ThemeSpec.keyBorderWidthDp]; zero explicitly disables this key's
+     * outline.
+     */
+    val borderWidthDp: Float? = null,
+    /**
+     * This key's outline colour while held. Null follows [border], then the
+     * board's [ThemeSpec.pressedKeyBorderColor] and [ThemeSpec.keyBorderColor].
+     */
+    val pressedBorder: Long? = null,
+    /**
+     * This key's outline width while held, in dp. Null follows
+     * [borderWidthDp] and then the board's pressed/resting outline width.
+     */
+    val pressedBorderWidthDp: Float? = null,
+    /**
+     * This key's face while held as a gradient. Null keeps the established
+     * solid pressed-background fallback.
+     */
+    val pressedGradient: GradientSpec? = null,
 ) {
     val isEmpty: Boolean
         get() = fontAxes.isNullOrEmpty() && background == null && text == null && border == null &&
@@ -1138,7 +1175,9 @@ data class KeyOverride(
             labelScale == null && bold == null && shape == null &&
             gradient == null && glow == null && glowDp == null && cornerRadiusDp == null &&
             glass == null && pressedText == null &&
-            glowSpill == null && pressedGlow == null && pressedGlowStrength == null
+            glowSpill == null && pressedGlow == null && pressedGlowStrength == null &&
+            borderWidthDp == null && pressedBorder == null &&
+            pressedBorderWidthDp == null && pressedGradient == null
 
     /**
      * The kind of burst this key throws on its own, or null when it follows
