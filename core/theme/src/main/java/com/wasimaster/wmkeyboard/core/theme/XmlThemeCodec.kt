@@ -35,7 +35,7 @@ object XmlThemeCodec {
         var solidColor: Long? = null,
         var gradient: GradientSpec? = null,
         var borderColor: Long? = null,
-        var borderWidthDp: Float = 0f,
+        var borderWidthDp: Float? = null,
         var cornerRadiusDp: Int? = null,
     )
 
@@ -355,16 +355,24 @@ object XmlThemeCodec {
             id = newThemeId(),
             name = "Imported Drawable Theme",
 
+            // Normal key appearance
             keyBackground = background,
-
             keyGradient = normal.gradient,
             keyGradientEveryKey = true,
 
+            // Pressed key appearance
             pressedKeyBackground = pressedBackground,
+            pressedKeyGradient = pressedStyle?.gradient,
 
+            // Normal border
             keyBorderColor = normal.borderColor,
-            keyBorderWidthDp = normal.borderWidthDp,
+            keyBorderWidthDp = normal.borderWidthDp ?: 0f,
 
+            // Pressed border
+            pressedKeyBorderColor = pressedStyle?.borderColor,
+            pressedKeyBorderWidthDp = pressedStyle?.borderWidthDp,
+
+            // Normal corner radius
             keyCornerRadiusDp = normal.cornerRadiusDp,
         )
 
