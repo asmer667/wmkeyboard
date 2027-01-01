@@ -1,4 +1,3 @@
-
 package com.wasimaster.wmkeyboard.core.theme
 
 import android.util.Xml
@@ -7,10 +6,22 @@ import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
 
 /**
- * Imports both:
- * 1. The documented WMKeyboard XML theme format.
- * 2. A supported subset of Android Drawable XML:
+ * Imports:
+ * 1. WMKeyboard XML theme files.
+ * 2. Android Drawable XML:
  *    selector, item, shape, solid, gradient, stroke and corners.
+ *
+ * External drawable resources can be supplied through drawableResources.
+ * Resource lookup is based on the XML filename, not its directory name.
+ *
+ * Examples:
+ *   drawable/c999.xml
+ *   drawable-1/c999.xml
+ *   drawable-4/c999_pressed.xml
+ *   any/nested/folder/c999.xml
+ *
+ * All of the above can be referenced as:
+ *   @drawable/c999
  */
 object XmlThemeCodec {
 
@@ -39,7 +50,43 @@ object XmlThemeCodec {
         var cornerRadiusDp: Int? = null,
     )
 
+    /**
+     * Backward-compatible entry point.
+     *
+     * Existing callers can continue using decode(xml).
+     */
     fun decode(xml: ByteArray): Result {
+        return decode(
+            xml = xml,
+            drawableResources = emptyMap(),
+        )
+    }
+
+    /**
+     * Decodes a theme and optionally resolves external drawable XML files.
+     *
+     * drawableResources:
+     *   Map containing resource paths and their XML bytes.
+     *
+     * Directory names are ignored during resource lookup.
+     * Only the resource filename is used.
+     */
+    fun decode(
+        xml: ByteArray,
+        drawableResources: Map<String, ByteArray>,
+    ): Result {
+        return decodeInternal(
+            xml = xml,
+            drawableResources = drawableResources,
+            resolving = emptySet(),
+        )
+    }
+
+    private fun decodeInternal(
+        xml: ByteArray,
+        drawableResources: Map<String, ByteArray>,
+        resolving: Set<String>,
+    ): Result {
         return try {
             val parser = Xml.newPullParser()
 
@@ -68,12 +115,19 @@ object XmlThemeCodec {
             }
 
             when (root) {
-                "wmkeyboard-theme" -> decodeWmTheme(parser)
+                "wmkeyboard-theme" ->
+                    decodeWmTheme(parser)
 
                 "selector", "shape" ->
-                    decodeDrawable(parser, root)
+                    decodeDrawable(
+                        parser = parser,
+                        rootName = root,
+                        drawableResources = drawableResources,
+                        resolving = resolving,
+                    )
 
-                else -> Result.Failure(Reason.INVALID_ROOT)
+                else ->
+                    Result.Failure(Reason.INVALID_ROOT)
             }
         } catch (_: Exception) {
             Result.Failure(Reason.INVALID_XML)
@@ -94,7 +148,7 @@ object XmlThemeCodec {
             ?.takeIf { it.isNotBlank() }
             ?: return Result.Failure(Reason.MISSING_NAME)
 
-        val dark = when (val value = attribute("dark")) {
+        val dark = when (attribute("dark")) {
             null -> true
             "true" -> true
             "false" -> false
@@ -164,6 +218,8 @@ object XmlThemeCodec {
     private fun decodeDrawable(
         parser: XmlPullParser,
         rootName: String,
+        drawableResources: Map<String, ByteArray>,
+        resolving: Set<String>,
     ): Result {
         var normalStyle: DrawableStyle? = null
         var pressedStyle: DrawableStyle? = null
@@ -214,6 +270,38 @@ object XmlThemeCodec {
             )
         }
 
+        fun resolveDrawableReference(
+            reference: String,
+        ): Result {
+            val resourceName = parseDrawableReference(reference)
+                ?: return Result.Failure(Reason.INVALID_DRAWABLE)
+
+            if (resourceName in resolving) {
+                return Result.Failure(Reason.INVALID_DRAWABLE)
+            }
+
+            val resource = findDrawableResource(
+                resourceName = resourceName,
+                resources = drawableResources,
+            ) ?: return Result.Failure(Reason.INVALID_DRAWABLE)
+
+            return decodeInternal(
+                xml = resource.second,
+                drawableResources = drawableResources,
+                resolving = resolving + resourceName,
+            )
+        }
+
+        fun styleFromTheme(theme: ThemeSpec): DrawableStyle {
+            return DrawableStyle(
+                solidColor = theme.keyBackground,
+                gradient = theme.keyGradient,
+                borderColor = theme.keyBorderColor,
+                borderWidthDp = theme.keyBorderWidthDp,
+                cornerRadiusDp = theme.keyCornerRadiusDp,
+            )
+        }
+
         fun finishItem() {
             val style = currentStyle ?: return
 
@@ -241,6 +329,28 @@ object XmlThemeCodec {
                                 androidAttribute("state_pressed")
                                     ?.equals("true", true)
                                     ?: false
+
+                            val reference =
+                                androidAttribute("drawable")
+                                    ?.trim()
+
+                            if (
+                                reference != null &&
+                                reference.startsWith("@drawable/")
+                            ) {
+                                val resolved = resolveDrawableReference(
+                                    reference,
+                                )
+
+                                val resolvedTheme =
+                                    (resolved as? Result.Success)?.theme
+                                        ?: return Result.Failure(
+                                            Reason.INVALID_DRAWABLE,
+                                        )
+
+                                currentStyle =
+                                    styleFromTheme(resolvedTheme)
+                            }
                         }
 
                         "shape" -> {
@@ -355,28 +465,89 @@ object XmlThemeCodec {
             id = newThemeId(),
             name = "Imported Drawable Theme",
 
-            // Normal key appearance
             keyBackground = background,
             keyGradient = normal.gradient,
             keyGradientEveryKey = true,
 
-            // Pressed key appearance
             pressedKeyBackground = pressedBackground,
             pressedKeyGradient = pressedStyle?.gradient,
 
-            // Normal border
             keyBorderColor = normal.borderColor,
             keyBorderWidthDp = normal.borderWidthDp ?: 0f,
 
-            // Pressed border
             pressedKeyBorderColor = pressedStyle?.borderColor,
             pressedKeyBorderWidthDp = pressedStyle?.borderWidthDp,
 
-            // Normal corner radius
             keyCornerRadiusDp = normal.cornerRadiusDp,
         )
 
         return Result.Success(theme)
+    }
+
+    // ---------------------------------------------------------
+    // Drawable resource resolution
+    // ---------------------------------------------------------
+
+    /**
+     * Accepts Android drawable references:
+     *
+     * @drawable/c999
+     * @drawable/c999_pressed
+     *
+     * Returns the resource name without its directory or extension.
+     */
+    private fun parseDrawableReference(
+        reference: String,
+    ): String? {
+        val value = reference.trim()
+
+        if (!value.startsWith("@drawable/")) {
+            return null
+        }
+
+        val name = value
+            .removePrefix("@drawable/")
+            .substringBefore('/')
+            .substringBeforeLast('.')
+            .trim()
+
+        if (name.isBlank()) return null
+
+        if (!name.matches(Regex("[A-Za-z0-9_.-]+"))) {
+            return null
+        }
+
+        return name
+    }
+
+    /**
+     * Searches all supplied resource paths.
+     *
+     * The directory name is deliberately ignored.
+     * Matching is case-insensitive.
+     *
+     * Example paths:
+     * drawable/c999.xml
+     * drawable-1/c999.xml
+     * drawable-v2/c999.xml
+     * theme-library/Blue/drawable/c999.xml
+     */
+    private fun findDrawableResource(
+        resourceName: String,
+        resources: Map<String, ByteArray>,
+    ): Pair<String, ByteArray>? {
+        val expected = "$resourceName.xml"
+
+        return resources.entries
+            .asSequence()
+            .filter { (path, _) ->
+                path.replace('\\', '/')
+                    .substringAfterLast('/')
+                    .equals(expected, ignoreCase = true)
+            }
+            .sortedBy { it.key }
+            .firstOrNull()
+            ?.let { it.key to it.value }
     }
 
     // ---------------------------------------------------------
